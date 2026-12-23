@@ -374,6 +374,10 @@ struct MeetingRecordingTranscriberTests {
             == "Skipped 1 short segment the model could not transcribe.")
         #expect(MeetingRetranscriptionProgress.warning(diarization: "Speakers unavailable.", skippedWindows: 5)
             == "Speakers unavailable. Skipped 5 short segments the model could not transcribe.")
+        #expect(MeetingRetranscriptionProgress.warning(diarization: nil, skippedWindows: 2, suggestFallbackLanguage: true)
+            == "Skipped 2 short segments the model could not transcribe. Set a fallback language in Settings → Meetings to retry them.")
+        #expect(MeetingRetranscriptionProgress.warning(diarization: "Speakers unavailable.", skippedWindows: 0, suggestFallbackLanguage: true)
+            == "Speakers unavailable.")
     }
 
     @Test("cancellation stops before another window is decoded")

@@ -7641,7 +7641,8 @@ public final class MuesliController: NSObject {
                 }.value
                 try Task.checkCancellation()
                 self.appState.meetingRetranscriptions[meeting.id]?.warning = MeetingRetranscriptionProgress.warning(
-                    diarization: diarization.warning, skippedWindows: skippedWindows.withLock { $0 })
+                    diarization: diarization.warning, skippedWindows: skippedWindows.withLock { $0 },
+                    suggestFallbackLanguage: snapshot.resolvedBodhanFallbackLanguage == .automatic)
 
                 let templateSnapshot = self.meetingTemplateSnapshot(for: meeting)
                 let participantNames = await self.summaryParticipantNames(meetingID: meeting.id)
