@@ -44,11 +44,46 @@ enum BodhanDecodingPolicy {
         self == .preview ? min(64, outputMode.maximumGeneratedTokens) : outputMode.maximumGeneratedTokens
     }
 
+    static let tokenLimitErrorCode = 6
+
     func validateCompletion(endedWithEOS: Bool) throws {
         if self == .batch && !endedWithEOS {
-            throw NSError(domain: "BodhanASR", code: 6,
+            throw NSError(domain: "BodhanASR", code: Self.tokenLimitErrorCode,
                           userInfo: [NSLocalizedDescriptionKey: "Bodhan reached its token limit. Try a shorter recording."])
         }
+    }
+
+    /// Identifies the batch failure above, so bounded replay can drop one looping window.
+    static func isTokenLimitError(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == "BodhanASR" && error.code == tokenLimitErrorCode
+    }
+}
+
+/// Settings to try, in order, for a chunk whose decoder looped on the user's own settings.
+enum BodhanLoopRecovery {
+    struct Attempt: Equatable {
+        let language: BodhanLanguage
+        let outputMode: BodhanOutputMode
+    }
+
+    static func attempts(language: BodhanLanguage, fallback: BodhanLanguage,
+                         outputMode: BodhanOutputMode, modelID: String) -> [Attempt] {
+        let language = language.supported(for: modelID)
+        let fallback = fallback.supported(for: modelID)
+        let outputMode = outputMode.supported(for: modelID)
+        var attempts: [Attempt] = []
+        // The other language setting keeps the transcript in one script.
+        let alternate: BodhanLanguage? = fallback != language ? fallback : (language == .automatic ? nil : .automatic)
+        if let alternate { attempts.append(.init(language: alternate, outputMode: outputMode)) }
+        // Changing script is the last resort, and only with a named language:
+        // automatic detection also chooses the script and mislabels short code-mixed audio.
+        let otherMode: BodhanOutputMode = outputMode == .mixed ? .romanized : .mixed
+        if otherMode.supported(for: modelID) == otherMode,
+           let named = [language, fallback].first(where: { $0 != .automatic }) {
+            attempts.append(.init(language: named, outputMode: otherMode))
+        }
+        return attempts
     }
 }
 

@@ -766,6 +766,10 @@ extension MuesliController {
             }) { value in
                 if let language = BodhanLanguage(rawValue: value) { self.selectBodhanLanguage(language) }
             }
+        add("bodhan_fallback_language", "Bodhan fallback language", BodhanLanguage.allCases.map { .init(id: $0.rawValue, label: $0.label) },
+            read: { $0.resolvedBodhanFallbackLanguage.rawValue }) { value in
+                if let language = BodhanLanguage(rawValue: value) { self.selectBodhanFallbackLanguage(language) }
+            }
         add("bodhan_output", "Bodhan Flex output script", BodhanOutputMode.allCases.map { .init(id: $0.rawValue, label: $0.label) },
             read: { $0.resolvedBodhanOutputMode.rawValue }, activation: bodhanActivation { model, value in
                 !model.isCore || value == BodhanOutputMode.native.rawValue

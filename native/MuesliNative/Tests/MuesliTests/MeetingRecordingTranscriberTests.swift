@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import FluidAudio
 import MuesliCore
+import os
 import Testing
 @testable import MuesliNativeApp
 
@@ -267,6 +268,114 @@ struct MeetingRecordingTranscriberTests {
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
+    @Test("a looping Bodhan window is skipped while the rest of the recording is kept")
+    func skippedWindow() async throws {
+        let url = try recording(seconds: 12)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let probe = RecordingWindowProbe()
+        let skipped = SkippedWindowProbe()
+        let result = try await MeetingRecordingTranscriber().transcribe(url: url, infer: { chunk in
+            let window = try await probe.infer(chunk)
+            if await probe.count == 2 { try BodhanDecodingPolicy.batch.validateCompletion(endedWithEOS: false) }
+            return window
+        }, skipWindow: { error, start, end in
+            guard BodhanDecodingPolicy.isTokenLimitError(error) else { return false }
+            await skipped.record(start: start, end: end)
+            return true
+        }, progress: { value, preview in
+            await probe.progress(value, preview: preview)
+        })
+        #expect(await probe.count == 3)
+        #expect(result.text == "window 1 window 3")
+        #expect(result.segments.map(\.start) == [0, 9.2])
+        let windows = await skipped.windows
+        #expect(windows.count == 1)
+        #expect(abs((windows.first?.start ?? 0) - 4.6) < 0.001)
+        #expect(abs((windows.first?.end ?? 0) - 9.6) < 0.001)
+        #expect(await probe.fraction == 1)
+        let directory = try #require(await probe.directory)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    @Test("a looping Bodhan chunk retries its fallback settings before failing", arguments: [
+        // loops, language, fallback, expected inference calls, recovers
+        (1, BodhanLanguage.automatic, BodhanLanguage.hindi, 2, true),
+        (2, .automatic, .hindi, 3, true),
+        (3, .automatic, .hindi, 3, false),
+        (1, .hindi, .automatic, 2, true),
+        (1, .automatic, .automatic, 1, false),
+    ])
+    func loopingChunkRetries(loops: Int, language: BodhanLanguage, fallback: BodhanLanguage, calls: Int, recovers: Bool) async throws {
+        let url = try recording(seconds: 2)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let counter = OSAllocatedUnfairLock(initialState: 0)
+        let coordinator = TranscriptionCoordinator()
+        await coordinator.testingInstallASR(prepare: { _ in }, infer: { _, _ in
+            let call = counter.withLock { $0 += 1; return $0 }
+            if call <= loops { try BodhanDecodingPolicy.batch.validateCompletion(endedWithEOS: false) }
+            return SpeechTranscriptionResult(text: "recovered speech", segments: [])
+        })
+        do {
+            let result = try await coordinator.transcribeMeetingChunk(
+                at: url, backend: .bodhanFlex, bodhanLanguage: language,
+                bodhanFallbackLanguage: fallback, bodhanOutputMode: .romanized)
+            #expect(recovers)
+            #expect(result.text.localizedCaseInsensitiveContains("recovered speech"))
+        } catch {
+            #expect(!recovers)
+            #expect(BodhanDecodingPolicy.isTokenLimitError(error))
+        }
+        #expect(counter.withLock { $0 } == calls)
+    }
+
+    @Test("an unrelated chunk failure is not retried")
+    func unrelatedChunkFailureIsNotRetried() async throws {
+        let url = try recording(seconds: 2)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let counter = OSAllocatedUnfairLock(initialState: 0)
+        let coordinator = TranscriptionCoordinator()
+        await coordinator.testingInstallASR(prepare: { _ in }, infer: { _, _ in
+            counter.withLock { $0 += 1 }
+            throw CocoaError(.fileReadUnknown)
+        })
+        await #expect(throws: CocoaError.self) {
+            try await coordinator.transcribeMeetingChunk(
+                at: url, backend: .bodhanFlex, bodhanLanguage: .automatic,
+                bodhanFallbackLanguage: .hindi, bodhanOutputMode: .romanized)
+        }
+        #expect(counter.withLock { $0 } == 1)
+    }
+
+    @Test("only the Bodhan token-limit failure is confined to its window")
+    func unrelatedFailureStillEndsReplay() async throws {
+        #expect(!BodhanDecodingPolicy.isTokenLimitError(CocoaError(.fileReadUnknown)))
+        #expect(!BodhanDecodingPolicy.isTokenLimitError(NSError(domain: "BodhanASR", code: 4)))
+        #expect(!BodhanDecodingPolicy.isTokenLimitError(CancellationError()))
+        let url = try recording(seconds: 12)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let probe = RecordingWindowProbe()
+        do {
+            _ = try await MeetingRecordingTranscriber().transcribe(url: url, infer: { chunk in
+                _ = try await probe.infer(chunk)
+                throw CocoaError(.fileReadUnknown)
+            }, skipWindow: { error, _, _ in
+                BodhanDecodingPolicy.isTokenLimitError(error)
+            }, progress: { _, _ in })
+            Issue.record("Expected injected inference failure")
+        } catch {}
+        #expect(await probe.count == 1)
+    }
+
+    @Test("re-transcription warnings report skipped windows beside speaker notices")
+    func skippedWindowWarning() {
+        #expect(MeetingRetranscriptionProgress.warning(diarization: nil, skippedWindows: 0) == nil)
+        #expect(MeetingRetranscriptionProgress.warning(diarization: "Speakers unavailable.", skippedWindows: 0) == "Speakers unavailable.")
+        #expect(MeetingRetranscriptionProgress.warning(diarization: nil, skippedWindows: 1)
+            == "Skipped 1 short segment the model could not transcribe.")
+        #expect(MeetingRetranscriptionProgress.warning(diarization: "Speakers unavailable.", skippedWindows: 5)
+            == "Speakers unavailable. Skipped 5 short segments the model could not transcribe.")
+    }
+
     @Test("cancellation stops before another window is decoded")
     func cancellation() async throws {
         let url = try recording(seconds: 12)
@@ -486,6 +595,14 @@ private actor RecordingWindowProbe {
         #expect(value >= fraction)
         fraction = value
         maximumPreview = max(maximumPreview, preview.count)
+    }
+}
+
+private actor SkippedWindowProbe {
+    var windows: [(start: Double, end: Double)] = []
+
+    func record(start: Double, end: Double) {
+        windows.append((start, end))
     }
 }
 

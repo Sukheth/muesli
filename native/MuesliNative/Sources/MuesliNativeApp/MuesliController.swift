@@ -4257,6 +4257,10 @@ public final class MuesliController: NSObject {
         }
     }
 
+    func selectBodhanFallbackLanguage(_ language: BodhanLanguage) {
+        updateConfig { $0.bodhanFallbackLanguage = language.rawValue }
+    }
+
     func selectWhisperLanguage(_ language: WhisperKitLanguage) {
         updateConfig {
             $0.whisperLanguage = language.rawValue
@@ -7588,17 +7592,20 @@ public final class MuesliController: NSObject {
                 await self.transcriptionCoordinator.setNemotron35Language(snapshot.resolvedNemotron35Language)
                 try Task.checkCancellation()
                 self.appState.meetingRetranscriptions[meeting.id]?.phase = .transcribing
+                let skippedWindows = OSAllocatedUnfairLock(initialState: 0)
                 let transcription = try await self.transcriptionCoordinator.transcribeRecordedAudio(
                     at: recordingURL,
                     backend: backend,
                     cohereLanguage: snapshot.resolvedCohereLanguage,
                     bodhanLanguage: snapshot.resolvedBodhanLanguage,
+                    bodhanFallbackLanguage: snapshot.resolvedBodhanFallbackLanguage,
                     bodhanOutputMode: snapshot.resolvedBodhanOutputMode,
                     whisperLanguage: snapshot.resolvedWhisperLanguage,
                     qwen3AsrLanguage: snapshot.resolvedQwen3AsrLanguage,
                     nemotronLanguage: snapshot.resolvedNemotron35Language,
                     parakeetLanguage: snapshot.resolvedParakeetLanguage,
                     appleSpeechLanguage: snapshot.resolvedAppleSpeechLanguage,
+                    onSkippedWindow: { _, _ in skippedWindows.withLock { $0 += 1 } },
                     progress: { [weak self] fraction, preview in
                         await MainActor.run {
                             self?.appState.meetingRetranscriptions[meeting.id]?.fraction = fraction
@@ -7633,7 +7640,8 @@ public final class MuesliController: NSObject {
                     TranscriptFormatter.applyingVocabulary(to: diarization.transcript, words: snapshot.meetingTranscriptVocabulary)
                 }.value
                 try Task.checkCancellation()
-                self.appState.meetingRetranscriptions[meeting.id]?.warning = diarization.warning
+                self.appState.meetingRetranscriptions[meeting.id]?.warning = MeetingRetranscriptionProgress.warning(
+                    diarization: diarization.warning, skippedWindows: skippedWindows.withLock { $0 })
 
                 let templateSnapshot = self.meetingTemplateSnapshot(for: meeting)
                 let participantNames = await self.summaryParticipantNames(meetingID: meeting.id)

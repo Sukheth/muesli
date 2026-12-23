@@ -1761,12 +1761,14 @@ actor TranscriptionCoordinator {
         backend: BackendOption,
         cohereLanguage: CohereTranscribeLanguage = CohereTranscribeLanguage.defaultLanguage,
         bodhanLanguage: BodhanLanguage = BodhanLanguage.defaultLanguage,
+        bodhanFallbackLanguage: BodhanLanguage = .automatic,
         bodhanOutputMode: BodhanOutputMode = .mixed,
         whisperLanguage: WhisperKitLanguage = WhisperKitLanguage.defaultLanguage,
         qwen3AsrLanguage: Qwen3AsrLanguage = .defaultLanguage,
         nemotronLanguage: Nemotron35Language? = nil,
         parakeetLanguage: ParakeetLanguage = ParakeetLanguage.defaultLanguage,
         appleSpeechLanguage: String = AppleSpeechLanguageOption.systemIdentifier,
+        onSkippedWindow: @escaping @Sendable (_ start: Double, _ end: Double) async -> Void = { _, _ in },
         progress: @escaping @Sendable (Double, String) async -> Void = { _, _ in }
     ) async throws -> SpeechTranscriptionResult {
         let language = nemotronLanguage ?? nemotron35Language
@@ -1786,6 +1788,7 @@ actor TranscriptionCoordinator {
                 backend: backend,
                 cohereLanguage: cohereLanguage,
                 bodhanLanguage: bodhanLanguage,
+                bodhanFallbackLanguage: bodhanFallbackLanguage,
                 bodhanOutputMode: bodhanOutputMode,
                 whisperLanguage: whisperLanguage,
                 qwen3AsrLanguage: qwen3AsrLanguage,
@@ -1793,6 +1796,13 @@ actor TranscriptionCoordinator {
                 parakeetLanguage: parakeetLanguage,
                 appleSpeechLanguage: appleSpeechLanguage
             )
+        }, skipWindow: { error, start, end in
+            // The chunk already retried its fallback settings. A window that still
+            // loops is dropped, as live capture does, instead of ending the replay.
+            guard BodhanDecodingPolicy.isTokenLimitError(error) else { return false }
+            fputs("[muesli-native] Bodhan repeated itself at \(String(format: "%.1f", start))–\(String(format: "%.1f", end))s; skipping this window\n", stderr)
+            await onSkippedWindow(start, end)
+            return true
         }, progress: progress)
         analytics.finish(.success)
         return result
@@ -1803,6 +1813,7 @@ actor TranscriptionCoordinator {
         backend: BackendOption,
         cohereLanguage: CohereTranscribeLanguage = CohereTranscribeLanguage.defaultLanguage,
         bodhanLanguage: BodhanLanguage = BodhanLanguage.defaultLanguage,
+        bodhanFallbackLanguage: BodhanLanguage = .automatic,
         bodhanOutputMode: BodhanOutputMode = .mixed,
         whisperLanguage: WhisperKitLanguage = WhisperKitLanguage.defaultLanguage,
         qwen3AsrLanguage: Qwen3AsrLanguage = .defaultLanguage,
@@ -1825,19 +1836,40 @@ actor TranscriptionCoordinator {
                 fputs("[muesli-native] VAD check failed, transcribing anyway: \(ContentPrivacy.shared.logDescription(error))\n", stderr)
             }
         }
-        return cleanMeetingTranscript(try await route(
-            url: url,
-            backend: backend,
-            cohereLanguage: cohereLanguage,
-            bodhanLanguage: bodhanLanguage,
-            bodhanOutputMode: bodhanOutputMode,
-            whisperLanguage: whisperLanguage,
-            qwen3AsrLanguage: qwen3AsrLanguage,
-            parakeetLanguage: parakeetLanguage,
-            appleSpeechLanguage: appleSpeechLanguage, nemotronPromptId: nemotronLanguage?.promptId ?? nemotron35Language.promptId,
-            wordTiming: backend.backend == "cohere",
-            convertChineseOutput: false
-        ))
+        func transcribe(_ language: BodhanLanguage, _ outputMode: BodhanOutputMode) async throws -> SpeechTranscriptionResult {
+            cleanMeetingTranscript(try await route(
+                url: url,
+                backend: backend,
+                cohereLanguage: cohereLanguage,
+                bodhanLanguage: language,
+                bodhanOutputMode: outputMode,
+                whisperLanguage: whisperLanguage,
+                qwen3AsrLanguage: qwen3AsrLanguage,
+                parakeetLanguage: parakeetLanguage,
+                appleSpeechLanguage: appleSpeechLanguage, nemotronPromptId: nemotronLanguage?.promptId ?? nemotron35Language.promptId,
+                wordTiming: backend.backend == "cohere",
+                convertChineseOutput: false
+            ))
+        }
+        do {
+            return try await transcribe(bodhanLanguage, bodhanOutputMode)
+        } catch {
+            // A short chunk that exhausts Bodhan's token budget is a decoder repetition
+            // loop. Other settings usually decode the same audio, so try those before
+            // the caller drops the chunk.
+            guard BodhanDecodingPolicy.isTokenLimitError(error) else { throw error }
+            for attempt in BodhanLoopRecovery.attempts(language: bodhanLanguage, fallback: bodhanFallbackLanguage,
+                                                       outputMode: bodhanOutputMode, modelID: backend.model) {
+                do {
+                    let result = try await transcribe(attempt.language, attempt.outputMode)
+                    fputs("[muesli-native] Bodhan repeated itself; chunk recovered with language=\(attempt.language.rawValue) output=\(attempt.outputMode.rawValue)\n", stderr)
+                    return result
+                } catch let retryError {
+                    guard BodhanDecodingPolicy.isTokenLimitError(retryError) else { throw retryError }
+                }
+            }
+            throw error
+        }
     }
 
     /// Shared bounded PCM diarization for imported/retained recordings and both

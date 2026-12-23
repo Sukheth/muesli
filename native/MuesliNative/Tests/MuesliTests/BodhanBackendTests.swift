@@ -126,6 +126,43 @@ struct BodhanBackendTests {
         #expect(resolved?.model == model.rawValue)
     }
 
+    @Test("a looping chunk retries the other language first and changes script only with a named language")
+    func loopRecoveryOrder() {
+        let flex = BodhanModel.flex.rawValue
+        func attempts(_ language: BodhanLanguage, _ fallback: BodhanLanguage, _ mode: BodhanOutputMode,
+                      model: String = flex) -> [BodhanLoopRecovery.Attempt] {
+            BodhanLoopRecovery.attempts(language: language, fallback: fallback, outputMode: mode, modelID: model)
+        }
+        #expect(attempts(.automatic, .hindi, .romanized) == [
+            .init(language: .hindi, outputMode: .romanized), .init(language: .hindi, outputMode: .mixed)])
+        #expect(attempts(.hindi, .automatic, .romanized) == [
+            .init(language: .automatic, outputMode: .romanized), .init(language: .hindi, outputMode: .mixed)])
+        // A fallback equal to the primary language cannot repeat the failed attempt.
+        #expect(attempts(.hindi, .hindi, .mixed) == [
+            .init(language: .automatic, outputMode: .mixed), .init(language: .hindi, outputMode: .romanized)])
+        #expect(attempts(.hindi, .tamil, .native) == [
+            .init(language: .tamil, outputMode: .native), .init(language: .hindi, outputMode: .mixed)])
+        // Without a named language there is nothing safe to try.
+        #expect(attempts(.automatic, .automatic, .romanized).isEmpty)
+        // Core has a single output script.
+        #expect(attempts(.automatic, .hindi, .romanized, model: BodhanModel.core.rawValue) == [
+            .init(language: .hindi, outputMode: .native)])
+        #expect(attempts(.automatic, .hindi, .romanized, model: "missing").isEmpty)
+    }
+
+    @Test("the fallback language defaults to automatic and survives a round trip")
+    func fallbackLanguageConfig() throws {
+        #expect(AppConfig().resolvedBodhanFallbackLanguage == .automatic)
+        let legacy = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"indic_asr_language":"ta"}"#.utf8))
+        #expect(legacy.resolvedBodhanFallbackLanguage == .automatic)
+        let invalid = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"bodhan_fallback_language":"nope"}"#.utf8))
+        #expect(invalid.resolvedBodhanFallbackLanguage == .automatic)
+        var config = AppConfig()
+        config.bodhanFallbackLanguage = BodhanLanguage.hindi.rawValue
+        let roundTrip = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+        #expect(roundTrip.resolvedBodhanFallbackLanguage == .hindi)
+    }
+
     @Test("Persisted dictation and meeting selections migrate without losing language")
     func configMigration() throws {
         let payload: [String: Any] = [

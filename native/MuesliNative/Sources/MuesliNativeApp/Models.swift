@@ -2504,6 +2504,7 @@ struct AppConfig: Codable, Equatable {
     var cohereLanguage: String = CohereTranscribeLanguage.defaultLanguage.rawValue
     var bodhanOutputMode: String = BodhanOutputMode.mixed.rawValue
     var bodhanLanguage: String = BodhanLanguage.defaultLanguage.rawValue
+    var bodhanFallbackLanguage: String = BodhanLanguage.automatic.rawValue
     var nemotron35Language: String = Nemotron35Language.defaultLanguage.rawValue
     var whisperLanguage: String = WhisperKitLanguage.defaultLanguage.rawValue
     var qwen3AsrLanguage: String = Qwen3AsrLanguage.defaultLanguage.rawValue
@@ -2745,6 +2746,7 @@ struct AppConfig: Codable, Equatable {
         // Retained wire key for existing language preferences and synced configs.
         case bodhanOutputMode = "bodhan_output_mode"
         case bodhanLanguage = "indic_asr_language"
+        case bodhanFallbackLanguage = "bodhan_fallback_language"
         case nemotron35Language = "nemotron35_language"
         case whisperLanguage = "whisper_language"
         case qwen3AsrLanguage = "qwen3_asr_language"
@@ -2987,6 +2989,8 @@ struct AppConfig: Codable, Equatable {
         cohereLanguage = CohereTranscribeLanguage.resolvedCode(try? c.decode(String.self, forKey: .cohereLanguage))
         bodhanOutputMode = BodhanOutputMode.resolved(try? c.decode(String.self, forKey: .bodhanOutputMode)).rawValue
         bodhanLanguage = BodhanLanguage.resolvedCode(try? c.decode(String.self, forKey: .bodhanLanguage))
+        bodhanFallbackLanguage = (try? c.decode(String.self, forKey: .bodhanFallbackLanguage))
+            .flatMap(BodhanLanguage.init(rawValue:))?.rawValue ?? BodhanLanguage.automatic.rawValue
         nemotron35Language = Nemotron35Language.resolvedCode(try? c.decode(String.self, forKey: .nemotron35Language))
         whisperLanguage = WhisperKitLanguage.resolvedCode(try? c.decode(String.self, forKey: .whisperLanguage))
         qwen3AsrLanguage = Qwen3AsrLanguage.resolvedCode(try? c.decode(String.self, forKey: .qwen3AsrLanguage))
@@ -3331,6 +3335,11 @@ struct AppConfig: Codable, Equatable {
 
     var resolvedBodhanLanguage: BodhanLanguage {
         BodhanLanguage.resolved(bodhanLanguage)
+    }
+
+    /// Unlike the primary language, an unset fallback means automatic detection.
+    var resolvedBodhanFallbackLanguage: BodhanLanguage {
+        BodhanLanguage(rawValue: bodhanFallbackLanguage) ?? .automatic
     }
 
     var resolvedNemotron35Language: Nemotron35Language {
